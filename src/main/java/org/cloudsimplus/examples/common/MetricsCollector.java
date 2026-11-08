@@ -5,7 +5,7 @@ package org.cloudsimplus.examples.common;
  *
  * <p>CSV persistence and CloudSim listeners will be wired in a later step.</p>
  */
-public interface MetricsCollector {
+public interface MetricsCollector extends AutoCloseable {
     void recordRequest(
         long requestId,
         String architecture,
@@ -24,4 +24,11 @@ public interface MetricsCollector {
         String entityId,
         String service,
         String event);
+
+    /**
+     * Releases collector resources. Stateless collectors need not override it.
+     */
+    @Override
+    default void close() {
+    }
 }

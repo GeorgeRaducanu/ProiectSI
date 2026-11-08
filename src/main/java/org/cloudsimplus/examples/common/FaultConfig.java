@@ -23,8 +23,9 @@ public record FaultConfig(
             if (service == null || service.isBlank()) {
                 throw new IllegalArgumentException(field + " contains a blank service");
             }
-            if (value == null || value <= 0) {
-                throw new IllegalArgumentException(field + " values must be positive");
+            if (value == null || !Double.isFinite(value) || value <= 0) {
+                throw new IllegalArgumentException(
+                    field + " values must be positive and finite");
             }
         });
         return Map.copyOf(values);

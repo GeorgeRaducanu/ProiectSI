@@ -17,11 +17,22 @@ public record ScenarioConfig(
     public ScenarioConfig {
         architecture = requireText(architecture, "architecture");
         scenario = requireText(scenario, "scenario");
-        replicasPerService = Map.copyOf(
-            Objects.requireNonNull(replicasPerService, "replicasPerService"));
+        Objects.requireNonNull(replicasPerService, "replicasPerService")
+            .forEach((service, replicas) -> {
+                if (service == null || service.isBlank()) {
+                    throw new IllegalArgumentException(
+                        "replicasPerService contains a blank service");
+                }
+                if (replicas == null || replicas <= 0) {
+                    throw new IllegalArgumentException(
+                        "replicasPerService values must be positive");
+                }
+            });
+        replicasPerService = Map.copyOf(replicasPerService);
         allocationPolicy = requireText(allocationPolicy, "allocationPolicy");
-        if (duration <= 0) {
-            throw new IllegalArgumentException("duration must be positive");
+        if (!Double.isFinite(duration) || duration <= 0) {
+            throw new IllegalArgumentException(
+                "duration must be positive and finite");
         }
     }
 
