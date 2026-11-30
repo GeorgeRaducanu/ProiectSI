@@ -13,6 +13,10 @@ public record FaultConfig(
     public FaultConfig {
         mttfByService = validateValues(mttfByService, "mttfByService");
         mttrByService = validateValues(mttrByService, "mttrByService");
+        if (!mttfByService.keySet().equals(mttrByService.keySet())) {
+            throw new IllegalArgumentException(
+                "mttfByService and mttrByService must contain the same services");
+        }
     }
 
     private static Map<String, Double> validateValues(
