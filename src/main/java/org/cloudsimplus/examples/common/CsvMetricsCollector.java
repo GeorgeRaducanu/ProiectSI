@@ -13,8 +13,9 @@ import java.util.Objects;
  * Writes the common simulation metrics to the three CSV files required by the
  * project brief.
  *
- * <p>The collector writes rows immediately, so a caller must invoke
- * {@link #close()} after the simulation finishes.</p>
+ * <p>Rows are buffered and flushed when {@link #close()} is called. Existing
+ * files for the same configuration path are truncated when the collector is
+ * created.</p>/e
  */
 public final class CsvMetricsCollector implements MetricsCollector, Closeable {
     private static final String REQUESTS_HEADER =

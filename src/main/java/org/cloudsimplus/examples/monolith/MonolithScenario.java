@@ -39,7 +39,6 @@ public final class MonolithScenario implements Scenario {
     private final ScenarioConfig config;
     private final WorkloadGenerator workloadGenerator;
     private final MetricsCollector metricsCollector;
-    private final List<Cloudlet> completedCloudlets = new ArrayList<>();
     private CloudSimPlus simulation;
     private DatacenterBroker broker;
 
@@ -76,7 +75,6 @@ public final class MonolithScenario implements Scenario {
             throw new IllegalStateException("setup must be called before run");
         }
         simulation.start();
-        completedCloudlets.forEach(this::recordCompletion);
     }
 
     @Override
@@ -112,7 +110,7 @@ public final class MonolithScenario implements Scenario {
             cloudlet.setSizes(1_024);
             cloudlet.setSubmissionDelay(arrival);
             cloudlet.listeners().addOnFinish(
-                info -> completedCloudlets.add(info.getCloudlet()));
+                info -> recordCompletion(info.getCloudlet()));
             cloudlets.add(cloudlet);
         }
         return cloudlets;
@@ -121,11 +119,14 @@ public final class MonolithScenario implements Scenario {
     private void recordCompletion(final Cloudlet cloudlet) {
         final var arrivalTime = cloudlet.getSubmissionDelay();
         final var finishTime = cloudlet.getFinishTime();
+        // CloudSim invokes onFinish before setting the final SUCCESS status.
+        final var success =
+            cloudlet.isFinished() && !cloudlet.getStatus().isStopped();
         metricsCollector.recordRequest(
             cloudlet.getId(),
             name(),
             arrivalTime,
             finishTime,
-            cloudlet.getStatus() == Cloudlet.Status.SUCCESS);
+            success);
     }
 }

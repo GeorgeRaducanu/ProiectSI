@@ -1,9 +1,8 @@
 package org.cloudsimplus.examples.common;
 
 /**
- * Shared metrics boundary for both architecture implementations.
- *
- * <p>CSV persistence and CloudSim listeners will be wired in a later step.</p>
+ * Common sink for request, periodic health, and fault metrics emitted by
+ * simulation scenarios.
  */
 public interface MetricsCollector extends AutoCloseable {
     void recordRequest(
