@@ -25,7 +25,8 @@ public final class Main {
             42,
             Map.of("monolith", 2),
             "round-robin",
-            100);
+            100,
+            1.0);
         final var faultConfig = new FaultConfig(
             Map.of("monolith", 60.0),
             Map.of("monolith", 5.0));

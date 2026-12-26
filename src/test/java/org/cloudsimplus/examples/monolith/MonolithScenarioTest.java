@@ -27,7 +27,8 @@ class MonolithScenarioTest {
     void recordsOneRequestMetricForEachFinishedCloudlet() {
         final var arrivals = List.of(0.0, 2.0, 4.0);
         final var config = new ScenarioConfig(
-            "monolith", "normal", 42, Map.of("monolith", 1), "round-robin", 10);
+            "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
+            10, 1.0);
         final var metrics = new RecordingMetricsCollector();
         final WorkloadGenerator workloadGenerator = ignored -> arrivals;
         final var scenario = new MonolithScenario(
@@ -58,7 +59,7 @@ class MonolithScenarioTest {
         final var arrivals = everyTwoSeconds(duration);
         final var config = new ScenarioConfig(
             "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
-            duration);
+            duration, 1.0);
         final var metrics = new RecordingMetricsCollector();
         final var scenario = new MonolithScenario(
             config, ignored -> arrivals, metrics, FAULTS, ShopConfig.DEFAULT);
@@ -87,7 +88,7 @@ class MonolithScenarioTest {
         final var duration = 30.0;
         final var config = new ScenarioConfig(
             "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
-            duration);
+            duration, 1.0);
         final var shopConfig = new ShopConfig(200, 100, 300, 400, 10_000);
         final var metrics = new RecordingMetricsCollector();
         final var scenario = new MonolithScenario(
@@ -111,7 +112,7 @@ class MonolithScenarioTest {
         final var arrivals = everyTwoSeconds(duration);
         final var config = new ScenarioConfig(
             "monolith", "normal", 42, Map.of("monolith", 2), "least-loaded",
-            duration);
+            duration, 1.0);
         final var metrics = new RecordingMetricsCollector();
         final var scenario = new MonolithScenario(
             config, ignored -> arrivals, metrics, FAULTS, ShopConfig.DEFAULT);
@@ -127,6 +128,122 @@ class MonolithScenarioTest {
         assertTrue(
             metrics.requests.stream().anyMatch(RequestMetric::success),
             () -> "Expected successful requests: " + metrics.requests);
+    }
+
+    @Test
+    void recordsPeriodicSamplesWithReplicaStateAndUtilization() {
+        final var duration = 10.0;
+        final var arrivals = everyTwoSeconds(duration);
+        final var config = new ScenarioConfig(
+            "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
+            duration, 1.0);
+        final var metrics = new RecordingMetricsCollector();
+        final var scenario = new MonolithScenario(
+            config, ignored -> arrivals, metrics, NO_FAULTS, ShopConfig.DEFAULT);
+
+        scenario.setup();
+        scenario.run();
+
+        final var expectedTimes = new ArrayList<Double>();
+        for (var time = 1.0; time <= duration; time += 1.0) {
+            expectedTimes.add(time);
+        }
+        assertEquals(
+            expectedTimes,
+            metrics.samples.stream().map(SampleMetric::time).toList());
+        assertTrue(metrics.samples.stream().allMatch(
+            sample -> "monolith".equals(sample.service())
+                && sample.vmsUp() == 1
+                && sample.cpuUtilization() >= 0
+                && sample.cpuUtilization() <= 1));
+        assertTrue(
+            metrics.samples.stream().anyMatch(
+                sample -> sample.cpuUtilization() > 0),
+            () -> "Expected nonzero utilization while requests run: "
+                + metrics.samples);
+    }
+
+    @Test
+    void samplesTrackReplicaOutagesConsistentlyWithFaults() {
+        final var duration = 30.0;
+        final var arrivals = everyTwoSeconds(duration);
+        final var config = new ScenarioConfig(
+            "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
+            duration, 0.5);
+        final var metrics = new RecordingMetricsCollector();
+        final var scenario = new MonolithScenario(
+            config, ignored -> arrivals, metrics, FAULTS, ShopConfig.DEFAULT);
+
+        scenario.setup();
+        scenario.run();
+
+        assertEquals(60, metrics.samples.size());
+        for (final var sample : metrics.samples) {
+            assertEquals("monolith", sample.service());
+            final var expectedUp =
+                hostUpAt(metrics.faults, sample.time()) ? 1 : 0;
+            assertEquals(
+                expectedUp,
+                sample.vmsUp(),
+                () -> "Unexpected vmsUp at time " + sample.time());
+            assertTrue(
+                sample.cpuUtilization() >= 0 && sample.cpuUtilization() <= 1,
+                () -> "Utilization out of range: " + sample);
+            if (expectedUp == 0) {
+                assertEquals(0.0, sample.cpuUtilization());
+            }
+        }
+        assertTrue(
+            metrics.samples.stream().anyMatch(sample -> sample.vmsUp() == 0),
+            () -> "Expected samples during host downtime: " + metrics.samples);
+        assertTrue(
+            metrics.samples.stream().anyMatch(sample -> sample.vmsUp() == 1),
+            () -> "Expected samples while the host is up: " + metrics.samples);
+        assertTrue(
+            metrics.samples.stream().anyMatch(
+                sample -> sample.cpuUtilization() > 0),
+            () -> "Expected nonzero utilization: " + metrics.samples);
+    }
+
+    @Test
+    void requestSubmittedBeforeVmCreationFailsWhenHostDiesBeforeAck() {
+        final var faults = new FaultConfig(
+            Map.of("monolith", 5.0), Map.of("monolith", 1.0));
+        final var arrivals = List.of(0.0, 5.5);
+        final var duration = 8.0;
+        final var config = new ScenarioConfig(
+            "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
+            duration, 1.0);
+        final var metrics = new RecordingMetricsCollector();
+        final var scenario = new MonolithScenario(
+            config, ignored -> arrivals, metrics, faults, ShopConfig.DEFAULT);
+
+        scenario.setup();
+        scenario.run();
+
+        assertAllRequestsRecorded(arrivals, metrics);
+        final var first = metrics.requests.get(0);
+        assertFalse(first.success());
+        assertTrue(
+            first.finishTime() < 0.1,
+            () -> "Expected the waiting request to fail at the early host "
+                + "failure, before the VM creation ack: " + first);
+        assertTrue(
+            metrics.requests.get(1).success(),
+            () -> "Expected a request after recovery to succeed: "
+                + metrics.requests);
+    }
+
+    private static boolean hostUpAt(
+        final List<FaultMetric> faults,
+        final double time) {
+        var up = true;
+        for (final var fault : faults) {
+            if (fault.time() < time) {
+                up = "UP".equals(fault.event());
+            }
+        }
+        return up;
     }
 
     private static List<Double> everyTwoSeconds(final double duration) {
@@ -196,10 +313,18 @@ class MonolithScenarioTest {
         String event) {
     }
 
+    private record SampleMetric(
+        double time,
+        String service,
+        int vmsUp,
+        double cpuUtilization) {
+    }
+
     private static final class RecordingMetricsCollector
         implements MetricsCollector {
         private final List<RequestMetric> requests = new ArrayList<>();
         private final List<FaultMetric> faults = new ArrayList<>();
+        private final List<SampleMetric> samples = new ArrayList<>();
 
         @Override
         public void recordRequest(
@@ -218,6 +343,8 @@ class MonolithScenarioTest {
             final String service,
             final int vmsUp,
             final double cpuUtilization) {
+            samples.add(new SampleMetric(
+                time, service, vmsUp, cpuUtilization));
         }
 
         @Override

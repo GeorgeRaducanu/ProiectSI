@@ -6,6 +6,7 @@ import org.cloudsimplus.core.events.SimEvent;
 import org.cloudsimplus.hosts.Host;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
@@ -17,8 +18,10 @@ import java.util.function.Consumer;
  * <p>Each target alternates between working and failed states. An exponential
  * time to failure with the configured MTTF starts a downtime, and an
  * exponential time to repair with the configured MTTR ends it. All times are
- * in simulated seconds, and the schedule is deterministic for a given seed.
- * Targets whose service has no entry in the {@link FaultConfig} never fail.</p>
+ * in simulated seconds. Each target's schedule is derived from the seed, its
+ * service and its replica ordinal within that service, so it does not depend
+ * on the order or number of other targets. Targets whose service has no entry
+ * in the {@link FaultConfig} never fail.</p>
  *
  * <p>The injector toggles the {@link Host} state and records every transition
  * in {@link MetricsCollector#recordFault}. Callers are notified through the
@@ -112,14 +115,18 @@ public final class HostFaultInjector extends CloudSimEntity {
         }
         this.duration = duration;
 
-        final var seedGenerator = new Random(seed);
+        final var nextIndexByService = new HashMap<String, Integer>();
         final var targetStates = new ArrayList<TargetState>(targets.size());
         for (final var target : targets) {
             Objects.requireNonNull(target, "target");
-            final long targetSeed = seedGenerator.nextLong();
+            final int replicaIndex =
+                nextIndexByService.getOrDefault(target.service(), 0);
+            nextIndexByService.put(target.service(), replicaIndex + 1);
             final var mttf = faultConfig.mttfByService().get(target.service());
             final var mttr = faultConfig.mttrByService().get(target.service());
             if (mttf != null && mttr != null) {
+                final long targetSeed =
+                    targetSeed(seed, target.service(), replicaIndex);
                 targetStates.add(new TargetState(
                     target, mttf, mttr, new Random(targetSeed)));
             }
@@ -192,6 +199,26 @@ public final class HostFaultInjector extends CloudSimEntity {
             Long.toString(host.getId()),
             state.target.service(),
             event);
+    }
+
+    /**
+     * Derives a per-target seed from the base seed, the service name and the
+     * replica ordinal within that service, using FNV-1a hashing of the name
+     * followed by a SplitMix64 finalizer.
+     */
+    private static long targetSeed(
+        final long seed,
+        final String service,
+        final int replicaIndex) {
+        long hash = 0xcbf29ce484222325L;
+        for (var index = 0; index < service.length(); index++) {
+            hash ^= service.charAt(index);
+            hash *= 0x100000001b3L;
+        }
+        long mixed = seed ^ hash ^ (replicaIndex * 0x9E3779B97F4A7C15L);
+        mixed = (mixed ^ (mixed >>> 30)) * 0xBF58476D1CE4E5B9L;
+        mixed = (mixed ^ (mixed >>> 27)) * 0x94D049BB133111EBL;
+        return mixed ^ (mixed >>> 31);
     }
 
     private static double sampleExponential(

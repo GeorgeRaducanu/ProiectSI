@@ -12,7 +12,8 @@ public record ScenarioConfig(
     long seed,
     Map<String, Integer> replicasPerService,
     String allocationPolicy,
-    double duration) {
+    double duration,
+    double samplingInterval) {
 
     public ScenarioConfig {
         architecture = requireText(architecture, "architecture");
@@ -33,6 +34,10 @@ public record ScenarioConfig(
         if (!Double.isFinite(duration) || duration <= 0) {
             throw new IllegalArgumentException(
                 "duration must be positive and finite");
+        }
+        if (!Double.isFinite(samplingInterval) || samplingInterval <= 0) {
+            throw new IllegalArgumentException(
+                "samplingInterval must be positive and finite");
         }
     }
 

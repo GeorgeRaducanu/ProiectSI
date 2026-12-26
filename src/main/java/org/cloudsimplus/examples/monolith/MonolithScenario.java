@@ -3,6 +3,7 @@ package org.cloudsimplus.examples.monolith;
 import org.cloudsimplus.brokers.DatacenterBroker;
 import org.cloudsimplus.brokers.DatacenterBrokerSimple;
 import org.cloudsimplus.cloudlets.Cloudlet;
+import org.cloudsimplus.cloudlets.CloudletAbstract;
 import org.cloudsimplus.cloudlets.CloudletSimple;
 import org.cloudsimplus.core.CloudSimPlus;
 import org.cloudsimplus.datacenters.DatacenterSimple;
@@ -10,6 +11,7 @@ import org.cloudsimplus.examples.common.ArrivalDispatcher;
 import org.cloudsimplus.examples.common.FaultConfig;
 import org.cloudsimplus.examples.common.HostFaultInjector;
 import org.cloudsimplus.examples.common.MetricsCollector;
+import org.cloudsimplus.examples.common.PeriodicSampler;
 import org.cloudsimplus.examples.common.Scenario;
 import org.cloudsimplus.examples.common.ScenarioConfig;
 import org.cloudsimplus.examples.common.ShopConfig;
@@ -72,7 +74,9 @@ public final class MonolithScenario implements Scenario {
     private CloudSimPlus simulation;
     private DatacenterBroker broker;
     private List<Host> hosts;
+    private List<Vm> vms;
     private long nextRequestId;
+    private int roundRobinIndex;
 
     public MonolithScenario(
         final ScenarioConfig config,
@@ -104,6 +108,7 @@ public final class MonolithScenario implements Scenario {
     @Override
     public void setup() {
         nextRequestId = 0;
+        roundRobinIndex = -1;
         simulation = new CloudSimPlus();
         final var replicas = config.replicasPerService()
             .getOrDefault(SERVICE, 1);
@@ -114,10 +119,12 @@ public final class MonolithScenario implements Scenario {
         // Requests keep arriving after a full outage, so the broker must not
         // shut down while every replica is unavailable.
         broker.setShutdownWhenIdle(false);
-        if (LEAST_LOADED_POLICY.equals(allocationPolicy)) {
-            broker.setVmMapper(this::selectLeastLoadedVm);
-        }
-        broker.submitVmList(createVms(replicas));
+        broker.setVmMapper(
+            LEAST_LOADED_POLICY.equals(allocationPolicy)
+                ? this::selectLeastLoadedVm
+                : this::selectRoundRobinVm);
+        vms = createVms(replicas);
+        broker.submitVmList(vms);
 
         new HostFaultInjector(
             simulation,
@@ -134,6 +141,11 @@ public final class MonolithScenario implements Scenario {
             simulation,
             workloadGenerator.generate(config),
             this::onArrival);
+        new PeriodicSampler(
+            simulation,
+            config.samplingInterval(),
+            config.duration(),
+            this::recordSample);
     }
 
     @Override
@@ -168,21 +180,38 @@ public final class MonolithScenario implements Scenario {
         return vmList;
     }
 
+    private Vm selectRoundRobinVm(final Cloudlet cloudlet) {
+        if (cloudlet.isBoundToVm()) {
+            return cloudlet.getVm();
+        }
+        final var availableVms = workingVms();
+        if (availableVms.isEmpty()) {
+            return Vm.NULL;
+        }
+        roundRobinIndex = (roundRobinIndex + 1) % availableVms.size();
+        return availableVms.get(roundRobinIndex);
+    }
+
     private Vm selectLeastLoadedVm(final Cloudlet cloudlet) {
         if (cloudlet.isBoundToVm()) {
             return cloudlet.getVm();
         }
-        final List<Vm> availableVms = broker.getVmExecList();
-        return availableVms.stream()
-            .filter(Vm::isWorking)
+        return workingVms().stream()
             .min(Comparator.comparingInt(
                 vm -> vm.getCloudletScheduler().getCloudletList().size()))
             .orElse(Vm.NULL);
     }
 
+    private List<Vm> workingVms() {
+        return broker.getVmExecList().stream()
+            .filter(Vm::isWorking)
+            .toList();
+    }
+
     private void onArrival(final double arrival) {
         final long requestId = nextRequestId++;
         if (!hasAvailableReplica()) {
+            failWaitingRequests();
             metricsCollector.recordRequest(
                 requestId, name(), arrival, arrival, false);
             return;
@@ -199,6 +228,20 @@ public final class MonolithScenario implements Scenario {
         // A VM-creation ack may arrive after its host has already failed.
         broker.getVmExecList().removeIf(
             vm -> vm.isFailed() || vm.getHost().isFailed());
+    }
+
+    /**
+     * Fails requests still waiting at the broker for a VM when no replica is
+     * available, so they are recorded once and never run after a recovery.
+     */
+    private void failWaitingRequests() {
+        for (final var cloudlet
+            : List.copyOf(broker.getCloudletWaitingList())) {
+            broker.getCloudletWaitingList().remove(cloudlet);
+            final var failed = (CloudletAbstract) cloudlet;
+            failed.setStatus(Cloudlet.Status.FAILED);
+            failed.setFinishTime(simulation.clock());
+        }
     }
 
     private Cloudlet createRequestCloudlet(
@@ -239,6 +282,9 @@ public final class MonolithScenario implements Scenario {
                 vm.getCloudletScheduler().cloudletFail(cloudlet);
             }
         }
+        if (!hasAvailableReplica()) {
+            failWaitingRequests();
+        }
     }
 
     private void onHostUp(final Host host) {
@@ -248,6 +294,27 @@ public final class MonolithScenario implements Scenario {
                 broker.getVmExecList().add(vm);
             }
         }
+    }
+
+    /**
+     * Records the state of the replica group at the sample time: the number of
+     * created VMs whose host is up and their average CPU utilization.
+     */
+    private void recordSample(final double time) {
+        final var upVms = vms.stream()
+            .filter(vm -> vm.isCreated() && vm.isWorking())
+            .toList();
+        final double cpuUtilization = upVms.isEmpty()
+            ? 0.0
+            : Math.clamp(
+                upVms.stream()
+                    .mapToDouble(Vm::getCpuPercentUtilization)
+                    .average()
+                    .orElse(0.0),
+                0.0,
+                1.0);
+        metricsCollector.recordSample(
+            time, name(), upVms.size(), cpuUtilization);
     }
 
     private void recordCompletion(
