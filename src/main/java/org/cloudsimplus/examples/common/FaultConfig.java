@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Mean time to failure and mean time to repair per service.
+ * Mean time to failure and mean time to repair per service, in simulated seconds.
  */
 public record FaultConfig(
     Map<String, Double> mttfByService,
