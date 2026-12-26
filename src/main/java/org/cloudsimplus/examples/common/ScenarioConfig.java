@@ -13,7 +13,20 @@ public record ScenarioConfig(
     Map<String, Integer> replicasPerService,
     String allocationPolicy,
     double duration,
-    double samplingInterval) {
+    double samplingInterval,
+    Map<String, String> allocationPolicyByService) {
+
+    public ScenarioConfig(
+        final String architecture,
+        final String scenario,
+        final long seed,
+        final Map<String, Integer> replicasPerService,
+        final String allocationPolicy,
+        final double duration,
+        final double samplingInterval) {
+        this(architecture, scenario, seed, replicasPerService, allocationPolicy,
+            duration, samplingInterval, Map.of());
+    }
 
     public ScenarioConfig {
         architecture = requireText(architecture, "architecture");
@@ -39,6 +52,32 @@ public record ScenarioConfig(
             throw new IllegalArgumentException(
                 "samplingInterval must be positive and finite");
         }
+        Objects.requireNonNull(
+            allocationPolicyByService, "allocationPolicyByService")
+            .forEach((service, policy) -> {
+                if (service == null || service.isBlank()) {
+                    throw new IllegalArgumentException(
+                        "allocationPolicyByService contains a blank service");
+                }
+                if (policy == null || policy.isBlank()) {
+                    throw new IllegalArgumentException(
+                        "allocationPolicyByService values must not be blank");
+                }
+            });
+        allocationPolicyByService = Map.copyOf(allocationPolicyByService);
+    }
+
+    /**
+     * Returns the allocation policy of a service: its per-service override
+     * when configured, the default {@link #allocationPolicy()} otherwise.
+     *
+     * @param service service name
+     * @return the allocation policy that applies to the service
+     */
+    public String allocationPolicyFor(final String service) {
+        Objects.requireNonNull(service, "service");
+        return allocationPolicyByService.getOrDefault(
+            service, allocationPolicy);
     }
 
     private static String requireText(final String value, final String field) {

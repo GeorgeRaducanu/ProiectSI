@@ -95,7 +95,8 @@ public final class MonolithScenario implements Scenario {
             throw new IllegalArgumentException(
                 "config architecture must be " + ARCHITECTURE);
         }
-        final var policy = config.allocationPolicy().toLowerCase(Locale.ROOT);
+        final var policy =
+            config.allocationPolicyFor(SERVICE).toLowerCase(Locale.ROOT);
         if (!ROUND_ROBIN_POLICY.equals(policy)
             && !LEAST_LOADED_POLICY.equals(policy)) {
             throw new IllegalArgumentException(
