@@ -1,5 +1,6 @@
 package org.cloudsimplus.examples.monolith;
 
+import org.cloudsimplus.examples.common.DegradationConfig;
 import org.cloudsimplus.examples.common.FaultConfig;
 import org.cloudsimplus.examples.common.MetricsCollector;
 import org.cloudsimplus.examples.common.ScenarioConfig;
@@ -232,6 +233,62 @@ class MonolithScenarioTest {
             metrics.requests.get(1).success(),
             () -> "Expected a request after recovery to succeed: "
                 + metrics.requests);
+    }
+
+    @Test
+    void degradedReplicaRunsSlowerThanHealthyOne() {
+        final var arrivals = List.of(0.0);
+        final var config = new ScenarioConfig(
+            "monolith", "normal", 42, Map.of("monolith", 1), "round-robin",
+            10.0, 1.0);
+        final var healthyMetrics = new RecordingMetricsCollector();
+        final var healthy = new MonolithScenario(
+            config, ignored -> arrivals, healthyMetrics, NO_FAULTS,
+            ShopConfig.DEFAULT);
+        healthy.setup();
+        healthy.run();
+
+        final var degradedMetrics = new RecordingMetricsCollector();
+        final var degraded = new MonolithScenario(
+            config, ignored -> arrivals, degradedMetrics, NO_FAULTS,
+            ShopConfig.DEFAULT, DegradationConfig.DEFAULT);
+        degraded.setup();
+        degraded.run();
+
+        final var healthyRequest = healthyMetrics.requests.get(0);
+        final var degradedRequest = degradedMetrics.requests.get(0);
+        assertTrue(degradedRequest.success());
+        final var healthyDuration =
+            healthyRequest.finishTime() - healthyRequest.arrivalTime();
+        final var degradedDuration =
+            degradedRequest.finishTime() - degradedRequest.arrivalTime();
+        assertTrue(
+            degradedDuration > healthyDuration * 1.5,
+            () -> "Expected the degraded replica to be slower: healthy="
+                + healthyDuration + " degraded=" + degradedDuration);
+    }
+
+    @Test
+    void leastLoadedPrefersHealthyReplicaOnTies() {
+        final var arrivals = List.of(0.0);
+        final var config = new ScenarioConfig(
+            "monolith", "normal", 42, Map.of("monolith", 2), "least-loaded",
+            10.0, 1.0);
+        final var metrics = new RecordingMetricsCollector();
+        final var scenario = new MonolithScenario(
+            config, ignored -> arrivals, metrics, NO_FAULTS,
+            ShopConfig.DEFAULT, DegradationConfig.DEFAULT);
+        scenario.setup();
+        scenario.run();
+
+        final var request = metrics.requests.get(0);
+        assertTrue(request.success());
+        final var duration =
+            request.finishTime() - request.arrivalTime();
+        assertTrue(
+            duration < 3.0,
+            () -> "Expected the healthy replica to be chosen on ties: "
+                + duration);
     }
 
     private static boolean hostUpAt(

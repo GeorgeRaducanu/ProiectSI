@@ -9,6 +9,7 @@ import org.cloudsimplus.core.CloudSimPlus;
 import org.cloudsimplus.datacenters.DatacenterSimple;
 import org.cloudsimplus.examples.common.ArrivalDispatcher;
 import org.cloudsimplus.examples.common.DeferredActions;
+import org.cloudsimplus.examples.common.DegradationConfig;
 import org.cloudsimplus.examples.common.FaultConfig;
 import org.cloudsimplus.examples.common.HostFaultInjector;
 import org.cloudsimplus.examples.common.MetricsCollector;
@@ -43,7 +44,7 @@ import java.util.Optional;
  * never invalidates the request.</p>
  */
 public final class MicroservicesScenario implements Scenario {
-    private static final String ARCHITECTURE = "microservices";
+    public static final String ARCHITECTURE = "microservices";
     private static final int CLOUDLET_CORES = 1;
     private static final long CLOUDLET_SIZE = 1_024;
     private static final double CPU_UTILIZATION = 0.5;
@@ -60,6 +61,7 @@ public final class MicroservicesScenario implements Scenario {
     private final FaultConfig faultConfig;
     private final ShopConfig shopConfig;
     private final HopOverhead hopOverhead;
+    private final DegradationConfig degradation;
     private CloudSimPlus simulation;
     private DatacenterBroker broker;
     private Map<String, ServiceGroup> groups;
@@ -75,6 +77,18 @@ public final class MicroservicesScenario implements Scenario {
         final FaultConfig faultConfig,
         final ShopConfig shopConfig,
         final HopOverhead hopOverhead) {
+        this(config, workloadGenerator, metricsCollector, faultConfig,
+            shopConfig, hopOverhead, DegradationConfig.NONE);
+    }
+
+    public MicroservicesScenario(
+        final ScenarioConfig config,
+        final WorkloadGenerator workloadGenerator,
+        final MetricsCollector metricsCollector,
+        final FaultConfig faultConfig,
+        final ShopConfig shopConfig,
+        final HopOverhead hopOverhead,
+        final DegradationConfig degradation) {
         this.config = Objects.requireNonNull(config, "config");
         this.workloadGenerator = Objects.requireNonNull(
             workloadGenerator, "workloadGenerator");
@@ -83,6 +97,7 @@ public final class MicroservicesScenario implements Scenario {
         this.faultConfig = Objects.requireNonNull(faultConfig, "faultConfig");
         this.shopConfig = Objects.requireNonNull(shopConfig, "shopConfig");
         this.hopOverhead = Objects.requireNonNull(hopOverhead, "hopOverhead");
+        this.degradation = Objects.requireNonNull(degradation, "degradation");
         if (!ARCHITECTURE.equals(config.architecture())) {
             throw new IllegalArgumentException(
                 "config architecture must be " + ARCHITECTURE);
@@ -112,7 +127,8 @@ public final class MicroservicesScenario implements Scenario {
                 service,
                 config.replicasPerService().get(service),
                 config.allocationPolicyFor(service),
-                broker);
+                broker,
+                degradation);
             groups.put(service, group);
             for (final var host : group.hosts()) {
                 hostGroups.put(host, group);

@@ -8,6 +8,7 @@ import org.cloudsimplus.cloudlets.CloudletSimple;
 import org.cloudsimplus.core.CloudSimPlus;
 import org.cloudsimplus.datacenters.DatacenterSimple;
 import org.cloudsimplus.examples.common.ArrivalDispatcher;
+import org.cloudsimplus.examples.common.DegradationConfig;
 import org.cloudsimplus.examples.common.FaultConfig;
 import org.cloudsimplus.examples.common.HostFaultInjector;
 import org.cloudsimplus.examples.common.MetricsCollector;
@@ -39,8 +40,8 @@ import java.util.Objects;
  * dedicated Host so host failures are independent.</p>
  */
 public final class MonolithScenario implements Scenario {
-    private static final String ARCHITECTURE = "monolith";
-    private static final String SERVICE = "monolith";
+    public static final String ARCHITECTURE = "monolith";
+    public static final String SERVICE = "monolith";
     private static final String ROUND_ROBIN_POLICY = "round-robin";
     private static final String LEAST_LOADED_POLICY = "least-loaded";
 
@@ -54,22 +55,26 @@ public final class MonolithScenario implements Scenario {
      */
     private static final double RESOURCE_UTILIZATION = 0.1;
 
-    private static final CoreCapacity VM_CAPACITY = new CoreCapacity(2, 1_000);
+    private static final int VM_CORES = 2;
+    private static final long VM_CORE_MIPS = 1_000;
     private static final long VM_RAM = 4_096;
     private static final long VM_BW = 10_000;
     private static final long VM_STORAGE = 10_000;
 
     /**
-     * A Host has exactly the resources of one VM, so each replica is placed on
-     * its own Host and host failures are independent.
+     * A Host has the capacity of one full VM and every VM requires all of the
+     * Host's cores, so each replica is placed on its own Host and host
+     * failures are independent even when a replica is degraded.
      */
-    private static final CoreCapacity HOST_CAPACITY = VM_CAPACITY;
+    private static final CoreCapacity HOST_CAPACITY =
+        new CoreCapacity(VM_CORES, VM_CORE_MIPS);
 
     private final ScenarioConfig config;
     private final WorkloadGenerator workloadGenerator;
     private final MetricsCollector metricsCollector;
     private final FaultConfig faultConfig;
     private final ShopConfig shopConfig;
+    private final DegradationConfig degradation;
     private final String allocationPolicy;
     private CloudSimPlus simulation;
     private DatacenterBroker broker;
@@ -84,6 +89,17 @@ public final class MonolithScenario implements Scenario {
         final MetricsCollector metricsCollector,
         final FaultConfig faultConfig,
         final ShopConfig shopConfig) {
+        this(config, workloadGenerator, metricsCollector, faultConfig,
+            shopConfig, DegradationConfig.NONE);
+    }
+
+    public MonolithScenario(
+        final ScenarioConfig config,
+        final WorkloadGenerator workloadGenerator,
+        final MetricsCollector metricsCollector,
+        final FaultConfig faultConfig,
+        final ShopConfig shopConfig,
+        final DegradationConfig degradation) {
         this.config = Objects.requireNonNull(config, "config");
         this.workloadGenerator = Objects.requireNonNull(
             workloadGenerator, "workloadGenerator");
@@ -91,6 +107,7 @@ public final class MonolithScenario implements Scenario {
             metricsCollector, "metricsCollector");
         this.faultConfig = Objects.requireNonNull(faultConfig, "faultConfig");
         this.shopConfig = Objects.requireNonNull(shopConfig, "shopConfig");
+        this.degradation = Objects.requireNonNull(degradation, "degradation");
         if (!ARCHITECTURE.equals(config.architecture())) {
             throw new IllegalArgumentException(
                 "config architecture must be " + ARCHITECTURE);
@@ -174,7 +191,9 @@ public final class MonolithScenario implements Scenario {
     private List<Vm> createVms(final int replicas) {
         final var vmList = new ArrayList<Vm>(replicas);
         for (var index = 0; index < replicas; index++) {
-            final var vm = VmSimple.of(VM_CAPACITY);
+            final var capacity = new CoreCapacity(
+                VM_CORES, degradation.coreMips(index, VM_CORE_MIPS));
+            final var vm = VmSimple.of(capacity);
             vm.setRam(VM_RAM).setBw(VM_BW).setSize(VM_STORAGE);
             vmList.add(vm);
         }
@@ -198,8 +217,12 @@ public final class MonolithScenario implements Scenario {
             return cloudlet.getVm();
         }
         return workingVms().stream()
-            .min(Comparator.comparingInt(
-                vm -> vm.getCloudletScheduler().getCloudletList().size()))
+            .min(Comparator
+                .comparingInt((Vm vm) ->
+                    vm.getCloudletScheduler().getCloudletList().size())
+                .thenComparing(
+                    Comparator.comparingDouble(Vm::getTotalMipsCapacity)
+                        .reversed()))
             .orElse(Vm.NULL);
     }
 

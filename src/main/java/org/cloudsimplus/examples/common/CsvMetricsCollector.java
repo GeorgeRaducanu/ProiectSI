@@ -15,7 +15,7 @@ import java.util.Objects;
  *
  * <p>Rows are buffered and flushed when {@link #close()} is called. Existing
  * files for the same configuration path are truncated when the collector is
- * created.</p>/e
+ * created.</p>
  */
 public final class CsvMetricsCollector implements MetricsCollector, Closeable {
     private static final String REQUESTS_HEADER =
@@ -29,6 +29,7 @@ public final class CsvMetricsCollector implements MetricsCollector, Closeable {
     private final BufferedWriter samplesWriter;
     private final BufferedWriter faultsWriter;
     private final String configuredArchitecture;
+    private final Path outputDirectory;
     private boolean closed;
     private boolean resourcesClosed;
 
@@ -79,6 +80,7 @@ public final class CsvMetricsCollector implements MetricsCollector, Closeable {
             samplesWriter = samples;
             faultsWriter = faults;
             configuredArchitecture = config.architecture();
+            this.outputDirectory = realOutput;
         } catch (final IOException exception) {
             closeIfInitialized(faults, exception);
             closeIfInitialized(samples, exception);
@@ -87,6 +89,13 @@ public final class CsvMetricsCollector implements MetricsCollector, Closeable {
                 "Could not initialize metrics output in " + outputDirectory,
                 exception);
         }
+    }
+
+    /**
+     * @return the directory where this collector writes its CSV files
+     */
+    public Path outputDirectory() {
+        return outputDirectory;
     }
 
     @Override

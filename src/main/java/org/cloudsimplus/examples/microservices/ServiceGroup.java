@@ -2,6 +2,7 @@ package org.cloudsimplus.examples.microservices;
 
 import org.cloudsimplus.brokers.DatacenterBroker;
 import org.cloudsimplus.cloudlets.Cloudlet;
+import org.cloudsimplus.examples.common.DegradationConfig;
 import org.cloudsimplus.examples.common.HostFaultInjector;
 import org.cloudsimplus.hosts.Host;
 import org.cloudsimplus.hosts.HostSimple;
@@ -22,8 +23,9 @@ import java.util.Objects;
  * VM replicas of one microservice, together with the allocation policy used
  * to pick a replica for a cloudlet.
  *
- * <p>A Host has exactly the resources of one VM, so each replica runs on its
- * own dedicated Host and host failures are independent. Each VM is paired
+ * <p>A Host has the capacity of one full VM and every VM requires all of the
+ * Host's cores, so each replica runs on its own dedicated Host and host
+ * failures are independent even when a replica is degraded. Each VM is paired
  * with its Host from creation, which lets the scenario place every VM on its
  * dedicated Host and tag the Hosts with the service they serve.</p>
  */
@@ -31,14 +33,13 @@ public final class ServiceGroup {
     private static final String ROUND_ROBIN_POLICY = "round-robin";
     private static final String LEAST_LOADED_POLICY = "least-loaded";
 
-    /**
-     * A Host has exactly the resources of one VM, so each replica is placed on
-     * its own Host and host failures are independent.
-     */
-    private static final CoreCapacity VM_CAPACITY = new CoreCapacity(2, 1_000);
+    private static final int VM_CORES = 2;
+    private static final long VM_CORE_MIPS = 1_000;
     private static final long VM_RAM = 4_096;
     private static final long VM_BW = 10_000;
     private static final long VM_STORAGE = 10_000;
+    private static final CoreCapacity HOST_CAPACITY =
+        new CoreCapacity(VM_CORES, VM_CORE_MIPS);
 
     private final String service;
     private final List<Host> hosts;
@@ -61,12 +62,32 @@ public final class ServiceGroup {
         final int replicas,
         final String allocationPolicy,
         final DatacenterBroker broker) {
+        this(service, replicas, allocationPolicy, broker,
+            DegradationConfig.NONE);
+    }
+
+    /**
+     * Creates the group's hosts and VMs and submits the VMs to the broker.
+     *
+     * @param service shop service served by this group
+     * @param replicas number of VM replicas, one per dedicated host
+     * @param allocationPolicy replica selection policy of this group
+     * @param broker broker that will execute the group's cloudlets
+     * @param degradation CPU capacity degradation applied to the replicas
+     */
+    public ServiceGroup(
+        final String service,
+        final int replicas,
+        final String allocationPolicy,
+        final DatacenterBroker broker,
+        final DegradationConfig degradation) {
         if (service == null || service.isBlank()) {
             throw new IllegalArgumentException("service must not be blank");
         }
         if (replicas <= 0) {
             throw new IllegalArgumentException("replicas must be positive");
         }
+        Objects.requireNonNull(degradation, "degradation");
         this.service = service;
         this.allocationPolicy = normalizePolicy(allocationPolicy);
         this.broker = Objects.requireNonNull(broker, "broker");
@@ -75,8 +96,10 @@ public final class ServiceGroup {
         this.vmHosts = new IdentityHashMap<Vm, Host>();
         for (var index = 0; index < replicas; index++) {
             final var host = HostSimple.of(
-                VM_RAM, VM_BW, VM_STORAGE, VM_CAPACITY);
-            final var vm = VmSimple.of(VM_CAPACITY);
+                VM_RAM, VM_BW, VM_STORAGE, HOST_CAPACITY);
+            final var capacity = new CoreCapacity(
+                VM_CORES, degradation.coreMips(index, VM_CORE_MIPS));
+            final var vm = VmSimple.of(capacity);
             vm.setRam(VM_RAM).setBw(VM_BW).setSize(VM_STORAGE);
             hosts.add(host);
             vms.add(vm);
@@ -159,8 +182,12 @@ public final class ServiceGroup {
         }
         if (LEAST_LOADED_POLICY.equals(allocationPolicy)) {
             return available.stream()
-                .min(Comparator.comparingInt(
-                    vm -> vm.getCloudletScheduler().getCloudletList().size()))
+                .min(Comparator
+                    .comparingInt((Vm vm) ->
+                        vm.getCloudletScheduler().getCloudletList().size())
+                    .thenComparing(
+                        Comparator.comparingDouble(Vm::getTotalMipsCapacity)
+                            .reversed()))
                 .orElse(Vm.NULL);
         }
         roundRobinIndex = (roundRobinIndex + 1) % available.size();

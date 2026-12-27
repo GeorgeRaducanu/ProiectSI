@@ -1,5 +1,6 @@
 package org.cloudsimplus.examples.microservices;
 
+import org.cloudsimplus.examples.common.DegradationConfig;
 import org.cloudsimplus.examples.common.FaultConfig;
 import org.cloudsimplus.examples.common.MetricsCollector;
 import org.cloudsimplus.examples.common.ScenarioConfig;
@@ -352,6 +353,48 @@ class MicroservicesScenarioTest {
                 HopOverhead.NONE));
     }
 
+    @Test
+    void degradedReplicasSlowTheCriticalChain() {
+        final var arrivals = List.of(0.0);
+        final var config = config(ONE_REPLICA, "round-robin", 10.0, 1.0);
+        final var healthy = runScenario(
+            config, arrivals, NO_FAULTS, ShopConfig.DEFAULT, HopOverhead.NONE);
+        final var degraded = runScenario(
+            config, arrivals, NO_FAULTS, ShopConfig.DEFAULT, HopOverhead.NONE,
+            DegradationConfig.DEFAULT);
+
+        final var healthyRequest = healthy.requests.get(0);
+        final var degradedRequest = degraded.requests.get(0);
+        assertTrue(healthyRequest.success());
+        assertTrue(degradedRequest.success());
+        final var healthyDuration =
+            healthyRequest.finishTime() - healthyRequest.arrivalTime();
+        final var degradedDuration =
+            degradedRequest.finishTime() - degradedRequest.arrivalTime();
+        assertTrue(
+            degradedDuration > healthyDuration * 1.5,
+            () -> "Expected degraded replicas to slow the chain: healthy="
+                + healthyDuration + " degraded=" + degradedDuration);
+    }
+
+    @Test
+    void leastLoadedPrefersHealthyReplicasOnTiesInDegradedScenario() {
+        final var arrivals = List.of(0.0);
+        final var config = config(TWO_REPLICAS, "least-loaded", 10.0, 1.0);
+        final var metrics = runScenario(
+            config, arrivals, NO_FAULTS, ShopConfig.DEFAULT,
+            HopOverhead.NONE, DegradationConfig.DEFAULT);
+
+        final var request = metrics.requests.get(0);
+        assertTrue(request.success());
+        final var duration =
+            request.finishTime() - request.arrivalTime();
+        assertTrue(
+            duration < 3.0,
+            () -> "Expected healthy replicas to be chosen on ties: "
+                + duration);
+    }
+
     private static ScenarioConfig config(
         final Map<String, Integer> replicas,
         final String policy,
@@ -368,10 +411,22 @@ class MicroservicesScenarioTest {
         final FaultConfig faults,
         final ShopConfig shopConfig,
         final HopOverhead overhead) {
+        return runScenario(
+            config, arrivals, faults, shopConfig, overhead,
+            DegradationConfig.NONE);
+    }
+
+    private static RecordingMetricsCollector runScenario(
+        final ScenarioConfig config,
+        final List<Double> arrivals,
+        final FaultConfig faults,
+        final ShopConfig shopConfig,
+        final HopOverhead overhead,
+        final DegradationConfig degradation) {
         final var metrics = new RecordingMetricsCollector();
         final var scenario = new MicroservicesScenario(
             config, ignored -> arrivals, metrics, faults, shopConfig,
-            overhead);
+            overhead, degradation);
         scenario.setup();
         scenario.run();
         return metrics;
